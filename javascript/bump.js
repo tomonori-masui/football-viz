@@ -21,8 +21,8 @@ function renderBumpChart() {
     default: filteredTeams = teams;
   }
 
-  const totalWeeks = maxMatchweek;
-  if (totalWeeks < 1) return;
+  const totalDates = matchDates.length;
+  if (totalDates < 1) return;
 
   const bumpMobile = window.innerWidth <= 640;
   const bumpTablet = window.innerWidth <= 1024;
@@ -39,11 +39,13 @@ function renderBumpChart() {
     .attr("transform", `translate(${margin.left},${margin.top})`);
 
   // Scales
-  const allPos = filteredTeams.flatMap(t => weeklyPositions[t.team] || []);
+  const allPos = filteredTeams.flatMap(t => (datePositions[t.team] || []).map(p => p.position));
   const posMin = d3.min(allPos) || 1;
   const posMax = d3.max(allPos) || 20;
 
-  const x = d3.scaleLinear().domain([0, totalWeeks - 1]).range([0, w - teamNameWidth]);
+  const x = d3.scaleTime()
+    .domain([matchDates[0], matchDates[totalDates - 1]])
+    .range([0, w - teamNameWidth]);
   const y = d3.scaleLinear().domain([posMin - 0.5, posMax + 0.5]).range([0, h]);
   // Color assignment — use each team's own color from TEAM_META
   const topN = 6;
@@ -63,13 +65,13 @@ function renderBumpChart() {
     teamHighlightColor[t.team] = t.color === "#000000" ? "#555" : t.color;
   });
 
-  // Prepare structured data
+  // Prepare structured data — one point per match date for every team
   const teamDataArr = filteredTeams.map(t => {
-    const pos = weeklyPositions[t.team] || [];
+    const pos = datePositions[t.team] || [];
     return {
       team: t.team, abbr: t.abbr, finalPos: t.pos,
       key: teamKeys[t.team],
-      points: pos.map((p, i) => ({ week: i, position: p }))
+      points: pos.map((p, i) => ({ idx: i, ...p }))
     };
   }).filter(d => d.points.length > 0);
 
@@ -83,7 +85,7 @@ function renderBumpChart() {
   // Line generator
   const valueline = d3.line()
     .curve(d3.curveMonotoneX)
-    .x(d => x(d.week))
+    .x(d => x(d.date))
     .y(d => y(d.position));
 
   // Layer 1: Thin visible lines
@@ -160,31 +162,21 @@ function renderBumpChart() {
     .attr("id", d => "brank-" + d.key)
     .style("opacity", 0);
 
-  // Layer 6: Match dots (W/D/L)
+  // Layer 6: Match dots (W/D/L) — only on dates the team actually played
   const resultColorMap = { W: '#7dcea0', D: '#b2babb', L: '#ec7063' };
-  filteredTeams.forEach(t => {
-    const key = teamKeys[t.team];
-    const form = formData[t.team] || [];
-    const positions = weeklyPositions[t.team] || [];
-
-    const dotData = [];
-    for (let i = 0; i < Math.min(form.length, positions.length); i++) {
-      const r = form[i].result;
-      dotData.push({
-        week: i, position: positions[i], result: r, color: resultColorMap[r] || '#ccc'
-      });
-    }
+  teamDataArr.forEach(d => {
+    const dotData = d.points.filter(p => p.match);
 
     svg.append("g").attr("class", "g-match-dots")
       .selectAll("circle").data(dotData).enter()
       .append("circle")
-      .attr("class", "bump-match-dot match-dot-" + key)
-      .attr("id", d => "mdot-" + key + "-" + d.week)
+      .attr("class", "bump-match-dot match-dot-" + d.key)
+      .attr("id", p => "mdot-" + d.key + "-" + p.idx)
       .attr("r", 4)
-      .attr("cx", d => x(d.week))
-      .attr("cy", d => y(d.position))
-      .style("fill", d => d.color)
-      .style("stroke", teamHighlightColor[t.team])
+      .attr("cx", p => x(p.date))
+      .attr("cy", p => y(p.position))
+      .style("fill", p => resultColorMap[p.match.result] || '#ccc')
+      .style("stroke", teamHighlightColor[d.team])
       .style("stroke-width", 1.5)
       .style("display", "none");
   });
@@ -193,7 +185,9 @@ function renderBumpChart() {
   svg.append("g")
     .attr("class", "axis xaxis")
     .attr("transform", `translate(0,${h})`)
-    .call(d3.axisBottom(x).ticks(Math.min(19, w / 50)).tickFormat(d => `GW${d + 1}`))
+    .call(d3.axisBottom(x)
+      .ticks(Math.max(4, Math.min(12, Math.floor(w / 70))))
+      .tickFormat(d3.timeFormat("%b %d")))
     .selectAll("text")
     .attr("transform", "translate(-15,17)rotate(-45)");
 
@@ -220,7 +214,7 @@ function renderBumpChart() {
       .style("opacity", 1)
       .attr("transform", d => {
         const last = d.points[d.points.length - 1];
-        return last ? `translate(${x(last.week) + 30},${y(last.position)})` : '';
+        return last ? `translate(${x(last.date) + 30},${y(last.position)})` : '';
       });
 
     svg.selectAll(".bump-rank-dot").style("opacity", 1);
@@ -230,23 +224,25 @@ function renderBumpChart() {
   } else {
     bumpAnimPlayed = true;
 
+    // Keep total draw time ~2.5s regardless of how many match dates the season has
+    const stepMs = Math.max(8, 2500 / totalDates);
     bumpAnimTimer = d3.timer((elapsed) => {
-      const curIdx = Math.floor(elapsed / 25);
+      const curIdx = Math.floor(elapsed / stepMs);
 
       svg.selectAll(".bump-line-thin")
         .style("opacity", d => d.finalPos <= topN ? 1 : 0)
-        .attr("d", d => valueline(d.points.slice(0, Math.min(curIdx + 1, totalWeeks))));
+        .attr("d", d => valueline(d.points.slice(0, Math.min(curIdx + 1, totalDates))));
 
       svg.selectAll(".bump-team-text")
         .style("opacity", d => d.finalPos <= topN ? 1 : 0)
         .transition().duration(40).ease(d3.easeLinear)
         .attr("transform", d => {
-          const idx = Math.min(curIdx, totalWeeks - 1);
+          const idx = Math.min(curIdx, totalDates - 1);
           const pt = d.points[Math.min(idx, d.points.length - 1)];
-          return pt ? `translate(${x(pt.week) + 10},${y(pt.position)})` : '';
+          return pt ? `translate(${x(pt.date) + 10},${y(pt.position)})` : '';
         });
 
-      if (curIdx >= totalWeeks) {
+      if (curIdx >= totalDates) {
         bumpAnimTimer.stop();
         bumpAnimTimer = null;
 
@@ -259,7 +255,7 @@ function renderBumpChart() {
           .style("opacity", 1)
           .attr("transform", d => {
             const last = d.points[d.points.length - 1];
-            return last ? `translate(${x(last.week) + 30},${y(last.position)})` : '';
+            return last ? `translate(${x(last.date) + 30},${y(last.position)})` : '';
           });
 
         svg.selectAll(".bump-rank-dot")
@@ -314,54 +310,51 @@ function renderBumpChart() {
   }
 
   function addEvents() {
+    const bisectDate = d3.bisector(p => p.date).center;
+
     svg.selectAll(".bump-line-fat")
       .on("mousemove", function(event) {
         const d = d3.select(this).datum();
         lineSelect(d.key);
 
-        const [mx] = d3.pointer(event);
-        const weekIdx = Math.max(0, Math.min(totalWeeks - 1, Math.round(x.invert(mx))));
-        const pt = d.points[weekIdx];
+        const [mx, my] = d3.pointer(event);
+        const hoverDate = x.invert(mx);
+        const idx = Math.max(0, Math.min(d.points.length - 1, bisectDate(d.points, hoverDate)));
+        const pt = d.points[idx];
         if (!pt) return;
-        const pos = pt.position;
         const team = filteredTeams.find(t => teamKeys[t.team] === d.key);
         if (!team) return;
 
-        const dotCx = x(weekIdx);
-        const dotCy = y(pos);
-        const [, my] = d3.pointer(event);
+        const dotCx = x(pt.date);
+        const dotCy = y(pt.position);
         const distToDot = Math.sqrt((mx - dotCx) ** 2 + (my - dotCy) ** 2);
-        const form = formData[team.team];
-        const formEntry = form ? form[weekIdx] : null;
-        const resultStr = formEntry ? formEntry.result : null;
+        const matchInfo = pt.match;
+        const resultStr = matchInfo ? matchInfo.result : null;
         const resultLabel = resultStr === 'W' ? 'Win' : resultStr === 'D' ? 'Draw' : resultStr === 'L' ? 'Loss' : '';
         const resultColor = resultStr === 'W' ? '#10b981' : resultStr === 'D' ? '#f59e0b' : resultStr === 'L' ? '#ef4444' : '';
 
         svg.selectAll(".bump-match-dot").attr("r", 4).style("stroke-width", 1.5);
-        if (distToDot < 12) {
-          d3.select("#mdot-" + d.key + "-" + weekIdx).attr("r", 6).style("stroke-width", 3);
+        if (matchInfo && distToDot < 12) {
+          d3.select("#mdot-" + d.key + "-" + pt.idx).attr("r", 6).style("stroke-width", 3);
         }
 
-        const gwPts = weeklyPts[team.team] ? weeklyPts[team.team][weekIdx] : null;
         const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-        const dateStr = formEntry && formEntry.date instanceof Date
-          ? `${months[formEntry.date.getMonth()]} ${formEntry.date.getDate()}, ${formEntry.date.getFullYear()}`
-          : '';
-        const venueLabel = formEntry ? (formEntry.venue === 'H' ? 'vs' : '@') : '';
-        const venueStr = formEntry ? (formEntry.venue === 'H' ? 'Home' : 'Away') : '';
+        const dateStr = `${months[pt.date.getMonth()]} ${pt.date.getDate()}, ${pt.date.getFullYear()}`;
         let tooltipHtml = `
           <div class="team-name">${team.team}</div>
-          <div class="stat-row"><span class="stat-label">Matchweek</span><span class="stat-value">${weekIdx + 1}</span></div>
-          <div class="stat-row"><span class="stat-label">Position</span><span class="stat-value">#${pos}</span></div>
-          <div class="stat-row"><span class="stat-label">Points</span><span class="stat-value">${gwPts != null ? gwPts : '-'}</span></div>`;
-        if (formEntry) {
-          if (dateStr) tooltipHtml += `<div class="stat-row"><span class="stat-label">Date</span><span class="stat-value">${dateStr}</span></div>`;
-          tooltipHtml += `<div class="stat-row"><span class="stat-label">Match</span><span class="stat-value">${venueLabel} ${formEntry.opponent}</span></div>`;
+          <div class="stat-row"><span class="stat-label">Date</span><span class="stat-value">${dateStr}</span></div>
+          <div class="stat-row"><span class="stat-label">Position</span><span class="stat-value">#${pt.position}</span></div>
+          <div class="stat-row"><span class="stat-label">Points</span><span class="stat-value">${pt.pts}</span></div>
+          <div class="stat-row"><span class="stat-label">Played</span><span class="stat-value">${pt.played}</span></div>`;
+        if (matchInfo) {
+          const venueLabel = matchInfo.venue === 'H' ? 'vs' : '@';
+          const venueStr = matchInfo.venue === 'H' ? 'Home' : 'Away';
+          tooltipHtml += `<div class="stat-row"><span class="stat-label">Match</span><span class="stat-value">${venueLabel} ${matchInfo.opponent}</span></div>`;
           tooltipHtml += `<div class="stat-row"><span class="stat-label">Venue</span><span class="stat-value">${venueStr}</span></div>`;
-          tooltipHtml += `<div class="stat-row"><span class="stat-label">Score</span><span class="stat-value">${formEntry.score}</span></div>`;
-        }
-        if (resultLabel) {
-          tooltipHtml += `<div class="stat-row"><span class="stat-label">Result</span><span class="stat-value" style="color:${resultColor}">${resultLabel}</span></div>`;
+          tooltipHtml += `<div class="stat-row"><span class="stat-label">Score</span><span class="stat-value">${matchInfo.score}</span></div>`;
+          if (resultLabel) {
+            tooltipHtml += `<div class="stat-row"><span class="stat-label">Result</span><span class="stat-value" style="color:${resultColor}">${resultLabel}</span></div>`;
+          }
         }
         tooltipHtml += `<div class="stat-row"><span class="stat-label">Final</span><span class="stat-value">#${team.pos} (${team.pts} pts)</span></div>`;
         showTooltip(event, tooltipHtml);

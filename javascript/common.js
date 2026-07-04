@@ -50,8 +50,8 @@ const SEASON_FILES = {
 // ========== GLOBALS ==========
 let currentSeason = "2025/26";
 let teams = [];
-let weeklyPositions = {};
-let weeklyPts = {};
+let datePositions = {};
+let matchDates = [];
 let formData = {};
 let maxMatchweek = 38;
 const seasonCache = {};
@@ -226,62 +226,88 @@ function processMatches(matches, season) {
     });
   });
 
-  // Weekly positions
+  // Matchweek count (min matches played across teams, used by the form heatmap)
   const mwCounts = Array.from(allTeamNames).map(n => teamMatchList[n].length);
   const mw = Math.min(...mwCounts);
-  const { positions: weeklyPos, weeklyPts } = computeWeeklyPositions(teamMatchList, allTeamNames, mw, seasonDeds);
 
-  return { teams: teamsArr, weeklyPositions: weeklyPos, weeklyPts, formData: formResult, maxMatchweek: mw };
+  // Date-based standings snapshots (used by the title race bump chart)
+  const { matchDates: dates, datePositions: datePos } = computeDatePositions(teamMatchList, allTeamNames, seasonDeds);
+
+  return { teams: teamsArr, datePositions: datePos, matchDates: dates, formData: formResult, maxMatchweek: mw };
 }
 
-function computeWeeklyPositions(teamMatchList, allTeamNames, maxMW, seasonDeds) {
+// For every distinct date on which a match was played, compute the full league
+// table as of the end of that date. Every team gets one entry per date (its
+// position can change even on days it doesn't play); `match` is set only on
+// dates the team actually played.
+function computeDatePositions(teamMatchList, allTeamNames, seasonDeds) {
+  const teamNames = Array.from(allTeamNames);
+
+  const dateSet = new Set();
+  teamNames.forEach(name => {
+    teamMatchList[name].forEach(entry => dateSet.add(+entry.match.date));
+  });
+  const dates = Array.from(dateSet).sort((a, b) => a - b).map(t => new Date(t));
+
+  const running = {};
   const positions = {};
-  const weeklyPts = {};
-  allTeamNames.forEach(name => { positions[name] = []; weeklyPts[name] = []; });
+  teamNames.forEach(name => {
+    running[name] = { pts: 0, gd: 0, gf: 0, played: 0, nextIdx: 0 };
+    positions[name] = [];
+  });
 
-  for (let mw = 1; mw <= maxMW; mw++) {
-    const standings = [];
-    const teamLastDate = {};
-    allTeamNames.forEach(name => {
-      const played = teamMatchList[name].slice(0, mw);
-      let pts = 0, gd = 0, gf = 0;
-      let lastDate = null;
-      played.forEach(entry => {
+  dates.forEach(date => {
+    const playedToday = {};
+    teamNames.forEach(name => {
+      const list = teamMatchList[name];
+      const r = running[name];
+      while (r.nextIdx < list.length && +list[r.nextIdx].match.date === +date) {
+        const entry = list[r.nextIdx];
         const m = entry.match;
-        if (entry.result === 'W') pts += 3;
-        else if (entry.result === 'D') pts += 1;
+        if (entry.result === 'W') r.pts += 3;
+        else if (entry.result === 'D') r.pts += 1;
         if (name === m.home) {
-          gf += m.homeGoals;
-          gd += m.homeGoals - m.awayGoals;
+          r.gf += m.homeGoals;
+          r.gd += m.homeGoals - m.awayGoals;
         } else {
-          gf += m.awayGoals;
-          gd += m.awayGoals - m.homeGoals;
+          r.gf += m.awayGoals;
+          r.gd += m.awayGoals - m.homeGoals;
         }
-        if (!lastDate || m.date > lastDate) lastDate = m.date;
-      });
-      teamLastDate[name] = lastDate;
-      standings.push({ team: name, pts, gd, gf });
+        r.played++;
+        playedToday[name] = entry;
+        r.nextIdx++;
+      }
     });
 
-    // Apply point deductions using each team's own last match date
-    if (seasonDeds.length) {
-      standings.forEach(s => {
-        const lastDate = teamLastDate[s.team];
-        if (!lastDate) return;
-        seasonDeds.forEach(d => {
-          if (d.team === s.team && d.date <= lastDate) s.pts += d.deduction;
-        });
-      });
-    }
-
+    const standings = teamNames.map(name => {
+      let pts = running[name].pts;
+      seasonDeds.forEach(d => { if (d.team === name && d.date <= date) pts += d.deduction; });
+      return { team: name, pts, gd: running[name].gd, gf: running[name].gf };
+    });
     standings.sort((a, b) => b.pts - a.pts || b.gd - a.gd || b.gf - a.gf);
-    standings.forEach((s, i) => {
-      positions[s.team].push(i + 1);
-      weeklyPts[s.team].push(s.pts);
-    });
-  }
 
-  return { positions, weeklyPts };
+    standings.forEach((s, i) => {
+      let matchInfo = null;
+      const entry = playedToday[s.team];
+      if (entry) {
+        const m = entry.match;
+        const isHome = s.team === m.home;
+        matchInfo = {
+          result: entry.result,
+          opponent: isHome ? m.away : m.home,
+          score: `${m.homeGoals}-${m.awayGoals}`,
+          venue: isHome ? 'H' : 'A'
+        };
+      }
+      positions[s.team].push({
+        date, position: i + 1, pts: s.pts,
+        played: running[s.team].played,
+        match: matchInfo
+      });
+    });
+  });
+
+  return { matchDates: dates, datePositions: positions };
 }
 
 // ========== TOOLTIP ==========

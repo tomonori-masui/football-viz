@@ -44,8 +44,8 @@ async function switchSeason(season) {
   // Load and process data
   const data = await loadSeason(season);
   teams = data.teams;
-  weeklyPositions = data.weeklyPositions;
-  weeklyPts = data.weeklyPts;
+  datePositions = data.datePositions;
+  matchDates = data.matchDates;
   formData = data.formData;
   maxMatchweek = data.maxMatchweek;
 
