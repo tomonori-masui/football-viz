@@ -44,11 +44,12 @@ const SEASON_FILES = {
   "2022/23": "data/s2022_2023.csv",
   "2023/24": "data/s2023_2024.csv",
   "2024/25": "data/s2024_2025.csv",
-  "2025/26": "data/s2025_2026.csv"
+  "2025/26": "data/s2025_2026.csv",
+  "2026/27": "data/s2026_2027.csv"
 };
 
 // ========== GLOBALS ==========
-let currentSeason = "2025/26";
+let currentSeason = "2026/27";
 let teams = [];
 let datePositions = {};
 let matchDates = [];
@@ -71,10 +72,13 @@ async function loadPointDeductions() {
   const months = { Jan:0, Feb:1, Mar:2, Apr:3, May:4, Jun:5, Jul:6, Aug:7, Sep:8, Oct:9, Nov:10, Dec:11 };
   const raw = await d3.csv("data/point_deductions.csv");
   raw.forEach(d => {
+    // Ignore malformed rows so a bad deductions file cannot stop dashboard startup.
+    if (!d.date || !d.team || !d.point_deduction) return;
     const parts = d.date.split('-');
     const day = +parts[0];
     const month = months[parts[1]];
     const year = +parts[2];
+    if (!day || month === undefined || !year) return;
     const date = new Date(year, month, day);
     // Map to season: Aug-Dec = YYYY/(YY+1), Jan-Jul = (YYYY-1)/YY
     const seasonStartYear = month >= 7 ? year : year - 1;
